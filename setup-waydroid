@@ -1,0 +1,538 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Colors and formatting
+reset=$'\e[0m'
+bold=$'\e[1m'
+primary=$'\x1b[32m'
+header=$'\x1b[33m'
+accent=$'\x1b[36m'
+dim=$'\x1b[2m'
+error=$'\x1b[31m'
+warning=$'\x1b[33m'
+
+# Function to print colored messages
+print_header() {
+    echo -e "${header}${bold}$1${reset}"
+}
+
+print_success() {
+    echo -e "${primary}✅ $1${reset}"
+}
+
+print_error() {
+    echo -e "${error}❌ $1${reset}"
+}
+
+print_warning() {
+    echo -e "${warning}⚠️  $1${reset}"
+}
+
+print_info() {
+    echo -e "${accent}ℹ️  $1${reset}"
+}
+
+# Function to check if user has gum installed
+check_gum() {
+    if ! command -v gum &>/dev/null; then
+        print_error "This script requires gum to run. If you are seeing this message, it shouldn't happen, please create an issue on GitHub."
+        exit 1
+    fi
+}
+
+# Function to check if running in a supported environment
+check_environment() {
+    # Check if we're on Wayland
+    if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${XDG_SESSION_TYPE:-}" ]; then
+        print_warning "This script requires a Wayland session. If you are seeing this message, it shouldn't happen, please create an issue on GitHub."
+        if ! gum confirm "Continue anyway?"; then
+            exit 0
+        fi
+    fi
+
+    # Check if waydroid is installed
+    if ! command -v waydroid &>/dev/null; then
+        print_error "Waydroid is not installed. This should not happen in MangosteenOS."
+        print_info "Try updating your system with: ujust update"
+        exit 1
+    fi
+}
+
+# Function to check waydroid status
+check_waydroid_status() {
+    local status
+    status=$(waydroid status 2>/dev/null || echo "OFFLINE")
+
+    if echo "$status" | grep -q "RUNNING"; then
+        return 0
+    elif echo "$status" | grep -q "FROZEN\|STOPPED"; then
+        return 1
+    else
+        return 2
+    fi
+}
+
+# Function to initialize waydroid
+initialize_waydroid() {
+    print_header "🚀 Initializing Waydroid"
+
+    if [ -d "$HOME/.local/share/waydroid" ] && [ "$(ls -A "$HOME/.local/share/waydroid" 2>/dev/null)" ]; then
+        print_warning "Waydroid appears to already be initialized"
+        if ! gum confirm "Reinitialize waydroid (this will reset all data)?"; then
+            return 0
+        fi
+        print_info "Stopping waydroid session..."
+        waydroid session stop 2>/dev/null || true
+        print_info "Removing existing waydroid data..."
+        rm -rf "$HOME/.local/share/waydroid"
+    fi
+
+    # Choose Android version
+    print_info "Select Android system image to download:"
+    local android_version
+    android_version=$(gum choose "Android 11 (GAPPS)" "Android 11 (Vanilla)" "Android 13 (GAPPS)" "Android 13 (Vanilla)")
+
+    local system_ota=""
+    local vendor_ota=""
+    local system_type=""
+
+    case "$android_version" in
+        "Android 11 (GAPPS)")
+            system_ota="https://ota.waydro.id/system"
+            vendor_ota="https://ota.waydro.id/vendor"
+            system_type="GAPPS"
+            ;;
+        "Android 11 (Vanilla)")
+            system_ota="https://ota.waydro.id/system"
+            vendor_ota="https://ota.waydro.id/vendor"
+            system_type="VANILLA"
+            ;;
+        "Android 13 (GAPPS)")
+            system_ota="https://ota.waydro.id/system_13"
+            vendor_ota="https://ota.waydro.id/vendor_13"
+            system_type="GAPPS"
+            ;;
+        "Android 13 (Vanilla)")
+            system_ota="https://ota.waydro.id/system_13"
+            vendor_ota="https://ota.waydro.id/vendor_13"
+            system_type="VANILLA"
+            ;;
+    esac
+
+    print_info "Downloading and initializing $android_version..."
+    print_info "This may take several minutes depending on your internet connection."
+    print_info "System OTA URL: $system_ota"
+    print_info "Vendor OTA URL: $vendor_ota"
+    print_info "Running command: sudo waydroid init -c \"$system_ota\" -v \"$vendor_ota\" -s \"$system_type\""
+
+    if sudo waydroid init -c "$system_ota" -v "$vendor_ota" -s "$system_type"; then
+        print_success "Waydroid initialized successfully with $android_version"
+
+        # Set default resolution after initialization
+        print_info "Setting default resolution to 576x1024..."
+        sudo waydroid prop set persist.waydroid.width 576
+        sudo waydroid prop set persist.waydroid.height 1024
+        print_success "Default resolution configured"
+    else
+        print_error "Failed to initialize waydroid"
+        return 1
+    fi
+}
+
+# Function to start waydroid container
+start_waydroid() {
+    print_header "🔄 Starting Waydroid Container"
+
+    print_info "Starting waydroid container..."
+    if sudo systemctl start waydroid-container; then
+        print_success "Waydroid container started"
+
+        # Wait for container to be ready
+        print_info "Waiting for container to be ready..."
+        local timeout=30
+        local count=0
+
+        while [ $count -lt $timeout ]; do
+            if check_waydroid_status; then
+                print_success "Waydroid container is running"
+                return 0
+            fi
+            sleep 1
+            ((count++))
+        done
+
+        print_warning "Container started but may not be fully ready yet"
+    else
+        print_error "Failed to start waydroid container"
+        return 1
+    fi
+}
+
+# Function to enable waydroid services
+enable_services() {
+    print_header "🛠️  Configuring Waydroid Services"
+
+    # Check current service status
+    if systemctl is-enabled waydroid-container &>/dev/null; then
+        print_info "Waydroid container service is currently enabled (auto-start)"
+    else
+        print_info "Waydroid container service is currently disabled (default)"
+        print_info "This service is disabled by default to give users control over when it starts"
+    fi
+
+    echo ""
+    if gum confirm "Enable waydroid-container service to start automatically on boot?"; then
+        sudo systemctl enable waydroid-container
+        print_success "Waydroid container service enabled - will auto-start on boot"
+    else
+        print_info "Service remains disabled - you can start it manually when needed"
+        print_info "Manual start: sudo systemctl start waydroid-container"
+    fi
+}
+
+# Function to configure waydroid settings
+configure_waydroid() {
+    print_header "⚙️  Configuring Waydroid Settings"
+
+    # Set up basic properties
+    print_info "Configuring basic waydroid properties..."
+
+    # Multi-window support
+    if gum confirm "Enable multi-window support?"; then
+        sudo waydroid prop set persist.waydroid.multi_windows true
+        print_success "Multi-window support enabled"
+    fi
+
+    # Cursor integration
+    if gum confirm "Enable cursor integration (recommended)?"; then
+        sudo waydroid prop set persist.waydroid.cursor_on_subsurface true
+        print_success "Cursor integration enabled"
+    fi
+
+    # Hardware acceleration
+    if gum confirm "Enable hardware acceleration (may not work on all systems)?"; then
+        sudo waydroid prop set persist.waydroid.use_gpu true
+        print_success "Hardware acceleration enabled"
+    fi
+
+    # Set resolution
+    print_info "Setting display resolution to 576x1024 (mobile portrait)..."
+    sudo waydroid prop set persist.waydroid.width 576
+    sudo waydroid prop set persist.waydroid.height 1024
+    print_success "Resolution set to 576x1024"
+    print_warning "Waydroid will need to be restarted for resolution changes to take effect"
+}
+
+# Function to launch waydroid session
+launch_session() {
+    print_header "📱 Starting Waydroid Session"
+
+    # Check if container is running
+    if ! check_waydroid_status; then
+        print_info "Starting waydroid container first..."
+        if ! start_waydroid; then
+            return 1
+        fi
+    fi
+
+    print_info "Starting waydroid session..."
+    waydroid session start &
+    local session_pid=$!
+    if [ $? -eq 0 ]; then
+        sleep 3
+
+        if kill -0 $session_pid 2>/dev/null; then
+            print_success "Waydroid session started successfully"
+            print_info "You can now launch the Android interface with: waydroid show-full-ui"
+
+            if gum confirm "Launch Android interface now?"; then
+                waydroid show-full-ui &
+            fi
+        else
+            print_error "Waydroid session failed to start properly"
+            return 1
+        fi
+    else
+        print_error "Failed to start waydroid session"
+        return 1
+    fi
+}
+
+# Function to show waydroid information
+show_info() {
+    print_header "📋 Waydroid Information"
+
+    echo -e "${dim}╔══════════════════════════════════════════════════════════════════╗${reset}"
+    echo -e "${dim}║${reset}  ${header}${bold}Waydroid Commands${reset}                                               ${dim}║${reset}"
+    echo -e "${dim}╠══════════════════════════════════════════════════════════════════╣${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}  ${accent}▸${reset} ${primary}waydroid show-full-ui${reset}                                        ${dim}║${reset}"
+    echo -e "${dim}║${reset}    ${dim}Launch the Android desktop interface${reset}                       ${dim}║${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}  ${accent}▸${reset} ${primary}waydroid app list${reset}                                            ${dim}║${reset}"
+    echo -e "${dim}║${reset}    ${dim}List installed Android applications${reset}                        ${dim}║${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}  ${accent}▸${reset} ${primary}waydroid app install <package.apk>${reset}                           ${dim}║${reset}"
+    echo -e "${dim}║${reset}    ${dim}Install an Android APK file${reset}                                ${dim}║${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}  ${accent}▸${reset} ${primary}waydroid session stop${reset}                                        ${dim}║${reset}"
+    echo -e "${dim}║${reset}    ${dim}Stop the waydroid session${reset}                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}  ${accent}▸${reset} ${primary}sudo systemctl start waydroid-container${reset}                     ${dim}║${reset}"
+    echo -e "${dim}║${reset}    ${dim}Start waydroid container service${reset}                           ${dim}║${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}╠══════════════════════════════════════════════════════════════════╣${reset}"
+    echo -e "${dim}║${reset}  ${header}${bold}Advanced Features (waydroid_script)${reset}                             ${dim}║${reset}"
+    echo -e "${dim}╠══════════════════════════════════════════════════════════════════╣${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}  ${accent}▸${reset} ${primary}mjust install-waydroid-extras${reset}                                ${dim}║${reset}"
+    echo -e "${dim}║${reset}    ${dim}Install Google Apps, Magisk, ARM translation & more${reset}        ${dim}║${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}║${reset}  ${accent}▸${reset} ${primary}mjust waydroid-device-id${reset}                                    ${dim}║${reset}"
+    echo -e "${dim}║${reset}    ${dim}Get device ID for Google Play certification${reset}               ${dim}║${reset}"
+    echo -e "${dim}║${reset}                                                                  ${dim}║${reset}"
+    echo -e "${dim}╚══════════════════════════════════════════════════════════════════╝${reset}"
+    echo ""
+    print_info "For more information, visit: https://docs.waydro.id/"
+    print_info "Advanced features repo: https://github.com/ublue-os/waydroid_script"
+}
+
+# Function to get device ID for Google Play certification
+get_device_id() {
+    print_header "📱 Google Play Certification Device ID"
+
+    # Check if waydroid is initialized
+    if [ ! -d "$HOME/.local/share/waydroid" ] || [ ! "$(ls -A "$HOME/.local/share/waydroid" 2>/dev/null)" ]; then
+        print_error "Waydroid is not initialized"
+        print_info "Run the full setup first to initialize Waydroid"
+        return 1
+    fi
+
+    # Check if waydroid container is running
+    if ! check_waydroid_status; then
+        print_info "Starting waydroid container to retrieve device ID..."
+        if ! sudo systemctl start waydroid-container; then
+            print_error "Failed to start waydroid container"
+            return 1
+        fi
+
+        # Wait for container to be ready
+        print_info "Waiting for container to be ready..."
+        local timeout=30
+        local count=0
+
+        while [ $count -lt $timeout ]; do
+            if check_waydroid_status; then
+                break
+            fi
+            sleep 1
+            ((count++))
+        done
+
+        if [ $count -eq $timeout ]; then
+            print_error "Container failed to start properly"
+            return 1
+        fi
+    fi
+
+    print_info "Retrieving device ID..."
+    local device_id
+    device_id=$(sudo waydroid shell -- sh -c "sqlite3 /data/data/*/*/gservices.db 'select value from main where name = \"android_id\";'" 2>/dev/null)
+
+    if [ -z "$device_id" ] || [ "$device_id" = "" ]; then
+        print_error "Could not retrieve device ID"
+        print_warning "Make sure Waydroid is properly initialized with GAPPS"
+        print_info "Try running a waydroid session and setting up Google services first"
+        return 1
+    fi
+
+    print_success "Device ID retrieved successfully!"
+    echo ""
+    echo -e "${header}${bold}Your Waydroid Device ID:${reset}"
+    echo -e "${accent}$device_id${reset}"
+    echo ""
+    echo -e "${header}${bold}Google Play Certification Steps:${reset}"
+    echo -e "${dim}1.${reset} Copy the device ID above"
+    echo -e "${dim}2.${reset} ${accent}Visit: https://www.google.com/android/uncertified${reset}"
+    echo -e "${dim}3.${reset} Sign in with your Google account"
+    echo -e "${dim}4.${reset} Enter your device ID and submit"
+    echo -e "${dim}5.${reset} Wait a few minutes for Google services to update"
+    echo -e "${dim}6.${reset} Restart Waydroid: ${primary}waydroid session stop${reset}"
+    echo ""
+
+    # Copy to clipboard if available
+    if command -v dms &>/dev/null; then
+        echo "$device_id" | dms cl copy
+        print_success "Device ID copied to clipboard!"
+    else
+        print_info "DMS clipboard manager not available for automatic copying"
+    fi
+
+    echo ""
+    if gum confirm "Open the Google certification page in your browser?"; then
+        if command -v xdg-open &>/dev/null; then
+            xdg-open "https://www.google.com/android/uncertified" &
+        elif command -v firefox &>/dev/null; then
+            firefox "https://www.google.com/android/uncertified" &
+        else
+            print_info "Please manually open: https://www.google.com/android/uncertified"
+        fi
+    fi
+}
+
+# Function to restart waydroid after configuration changes
+restart_after_config() {
+    print_header "🔄 Restarting Waydroid"
+
+    print_info "Stopping waydroid session to apply configuration changes..."
+    waydroid session stop 2>/dev/null || true
+
+    print_info "Stopping waydroid container..."
+    sudo systemctl stop waydroid-container 2>/dev/null || true
+
+    sleep 2
+
+    print_info "Starting waydroid container..."
+    if sudo systemctl start waydroid-container; then
+        print_success "Waydroid restarted with new configuration"
+
+        # Wait for container to be ready
+        print_info "Waiting for container to be ready..."
+        local timeout=30
+        local count=0
+
+        while [ $count -lt $timeout ]; do
+            if check_waydroid_status; then
+                print_success "Waydroid container is running with new settings"
+                return 0
+            fi
+            sleep 1
+            ((count++))
+        done
+
+        print_warning "Container restarted but may not be fully ready yet"
+    else
+        print_error "Failed to restart waydroid container"
+        return 1
+    fi
+}
+
+# Function to launch advanced features installer
+install_advanced_features() {
+    print_header "🎯 Advanced Waydroid Features"
+    print_info "Launching dedicated installer for advanced features..."
+    bash ./install-waydroid-extras
+}
+
+# Main function
+main() {
+    clear
+
+    # Display header
+    echo -e "${header}${bold}"
+    figlet -w 999 -f "Soft" "Waydroid Setup" 2>/dev/null || echo "=== Waydroid Setup ==="
+    echo -e "${reset}"
+    echo -e "${dim}Android apps and games on MangosteenOS${reset}"
+    echo ""
+
+    check_gum
+    check_environment
+
+    # Check current waydroid status
+    local current_status
+    if check_waydroid_status; then
+        current_status="RUNNING"
+        print_success "Waydroid is currently running"
+    elif [ $? -eq 1 ]; then
+        current_status="STOPPED"
+        print_info "Waydroid is initialized but not running"
+    else
+        current_status="NOT_INITIALIZED"
+        print_info "Waydroid is not yet initialized"
+    fi
+
+    echo ""
+    print_info "What would you like to do?"
+
+    local options=()
+    if [ "$current_status" = "NOT_INITIALIZED" ]; then
+        options+=("🚀 Full Setup (Initialize + Configure + Start)")
+        options+=("🔧 Initialize Only")
+    elif [ "$current_status" = "STOPPED" ]; then
+        options+=("▶️  Start Waydroid")
+        options+=("⚙️  Configure Settings")
+        options+=("🔄 Reinitialize")
+    else
+        options+=("📱 Launch Android Interface")
+        options+=("⚙️  Configure Settings")
+        options+=("🔄 Restart Session")
+        options+=("🔄 Reinitialize")
+    fi
+
+    options+=("🎯 Install Advanced Features")
+    options+=("📱 Get Device ID (Google Play)")
+    options+=("📋 Show Commands & Info")
+    options+=("🚪 Exit")
+
+    local choice
+    choice=$(gum choose "${options[@]}")
+
+    echo ""
+
+    case "$choice" in
+        "🚀 Full Setup (Initialize + Configure + Start)")
+            initialize_waydroid && \
+            configure_waydroid && \
+            enable_services && \
+            restart_after_config && \
+            launch_session && \
+            show_info
+            ;;
+        "🔧 Initialize Only")
+            initialize_waydroid
+            ;;
+        "▶️  Start Waydroid")
+            start_waydroid && launch_session
+            ;;
+        "📱 Launch Android Interface")
+            waydroid show-full-ui &
+            print_success "Launched Android interface"
+            ;;
+        "⚙️  Configure Settings")
+            configure_waydroid && restart_after_config
+            ;;
+        "🔄 Restart Session")
+            print_info "Stopping current session..."
+            waydroid session stop 2>/dev/null || true
+            launch_session
+            ;;
+        "🔄 Reinitialize")
+            initialize_waydroid && configure_waydroid && restart_after_config
+            ;;
+        "🎯 Install Advanced Features")
+            install_advanced_features
+            ;;
+        "📱 Get Device ID (Google Play)")
+            get_device_id
+            ;;
+        "📋 Show Commands & Info")
+            show_info
+            ;;
+        "🚪 Exit")
+            print_info "Goodbye!"
+            exit 0
+            ;;
+    esac
+
+    echo ""
+    print_success "Setup complete! 🎉"
+
+    if [ "$current_status" = "NOT_INITIALIZED" ] && gum confirm "Would you like to see the command reference?"; then
+        echo ""
+        show_info
+    fi
+}
+
+# Run main function
+main "$@"

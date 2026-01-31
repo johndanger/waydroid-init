@@ -1,0 +1,355 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Colors and formatting
+reset=$'\e[0m'
+bold=$'\e[1m'
+primary=$'\x1b[32m'
+header=$'\x1b[33m'
+accent=$'\x1b[36m'
+dim=$'\x1b[2m'
+error=$'\x1b[31m'
+warning=$'\x1b[33m'
+
+# Function to print colored messages
+print_header() {
+    echo -e "${header}${bold}$1${reset}"
+}
+
+print_success() {
+    echo -e "${primary}✅ $1${reset}"
+}
+
+print_error() {
+    echo -e "${error}❌ $1${reset}"
+}
+
+print_warning() {
+    echo -e "${warning}⚠️  $1${reset}"
+}
+
+print_info() {
+    echo -e "${accent}ℹ️  $1${reset}"
+}
+
+# Function to check if user has gum installed
+check_gum() {
+    if ! command -v gum &>/dev/null; then
+        print_error "Gum is required for this script to run, but if you are seeing this error, you should open an issue as it should not happen."
+        exit 1
+    fi
+}
+
+# Function to check waydroid status
+check_waydroid_status() {
+    local status
+    status=$(waydroid status 2>/dev/null || echo "OFFLINE")
+
+    if echo "$status" | grep -q "RUNNING"; then
+        return 0
+    elif echo "$status" | grep -q "FROZEN\|STOPPED"; then
+        return 1
+    else
+        return 2
+    fi
+}
+
+# Main installation function
+main() {
+    clear
+
+    # Display header
+    echo -e "${header}${bold}"
+    figlet -w 999 -f "standard" "Waydroid Extras" 2>/dev/null || echo "=== Waydroid Advanced Features ==="
+    echo -e "${reset}"
+    echo -e "${dim}Google Apps, Magisk, ARM translation & more${reset}"
+    echo ""
+
+    check_gum
+
+    # Check if waydroid exists
+    if ! command -v waydroid &>/dev/null; then
+        print_error "Waydroid is not installed"
+        print_info "Run 'mjust setup-waydroid' first to install basic waydroid"
+        exit 1
+    fi
+
+    # Check if waydroid is initialized
+    if ! check_waydroid_status && [ $? -eq 2 ]; then
+        print_error "Waydroid must be initialized first"
+        print_info "Run 'mjust setup-waydroid' to initialize waydroid, then come back for extras"
+        exit 1
+    fi
+
+    print_info "This will set up waydroid_script for advanced features:"
+    echo ""
+    echo "  🛒 Google Apps (Play Store, Play Services)"
+    echo "  🔧 Magisk (Root access and modules)"
+    echo "  🔄 ARM translation (libhoudini/libndk for x86 systems)"
+    echo "  📺 Widevine DRM (Netflix, streaming services)"
+    echo "  🔒 microG (Privacy-focused Google services alternative)"
+    echo "  📱 Smart Dock and other enhancements"
+    echo ""
+
+    if ! gum confirm "Continue with advanced features setup?"; then
+        print_info "Setup cancelled"
+        exit 0
+    fi
+
+    # Check dependencies
+    print_header "🔍 Checking Dependencies"
+
+    local missing_deps=()
+    local deps=("git" "python3" "lzip")
+
+    for dep in "${deps[@]}"; do
+        if command -v "$dep" &>/dev/null; then
+            print_success "$dep is available"
+        else
+            print_error "$dep is missing"
+            missing_deps+=("$dep")
+        fi
+    done
+
+    if [ ${#missing_deps[@]} -ne 0 ]; then
+        echo ""
+        print_error "Missing required dependencies: ${missing_deps[*]}"
+        print_info "Install with: sudo dnf install ${missing_deps[*]}"
+
+        if gum confirm "Install missing dependencies now?"; then
+            print_info "Installing dependencies..."
+            if sudo dnf install -y "${missing_deps[@]}"; then
+                print_success "Dependencies installed successfully"
+            else
+                print_error "Failed to install dependencies"
+                exit 1
+            fi
+        else
+            exit 1
+        fi
+    fi
+
+    # Create temporary directory
+    print_header "📥 Setting up waydroid_script"
+    local temp_dir
+    temp_dir=$(mktemp -d)
+
+    cleanup() {
+        rm -rf "$temp_dir"
+    }
+    trap cleanup EXIT
+
+    print_info "Downloading waydroid_script..."
+    if ! git clone https://github.com/ublue-os/waydroid_script.git "$temp_dir/waydroid_script"; then
+        print_error "Failed to download waydroid_script"
+        print_info "Check your internet connection and try again"
+        exit 1
+    fi
+
+    cd "$temp_dir/waydroid_script" || exit 1
+
+    print_info "Setting up Python environment..."
+    if ! python3 -m venv venv; then
+        print_error "Failed to create Python virtual environment"
+        exit 1
+    fi
+
+    if ! venv/bin/pip install -r requirements.txt; then
+        print_error "Failed to install Python dependencies"
+        exit 1
+    fi
+
+    print_success "Setup complete! Ready to install features."
+
+    # Feature installation loop
+    print_header "🎯 Feature Installation"
+
+    local features=(
+        "Google Apps (GApps)"
+        "Magisk (Root)"
+        "ARM Translation (libhoudini)"
+        "ARM Translation (libndk)"
+        "Widevine DRM"
+        "microG"
+        "Smart Dock"
+        "Get Android ID"
+        "Exit"
+    )
+
+    while true; do
+        echo ""
+        print_info "What would you like to install?"
+
+        local choice
+        choice=$(gum choose "${features[@]}")
+
+        case "$choice" in
+            "Google Apps (GApps)")
+                echo ""
+                print_header "📱 Installing Google Apps"
+                print_info "This will install Google Play Store and Play Services"
+                print_warning "Make sure to get your Android ID after installation for device registration"
+
+                if gum confirm "Install Google Apps?"; then
+                    if sudo venv/bin/python3 main.py install gapps; then
+                        print_success "Google Apps installed successfully!"
+                        echo ""
+                        print_info "Next steps:"
+                        echo "  1. Restart waydroid: waydroid session stop && waydroid session start"
+                        echo "  2. Get Android ID: mjust install-waydroid-extras (choose 'Get Android ID')"
+                        echo "  3. Register at: https://google.com/android/uncertified/?pli=1"
+                        echo "  4. Wait 10-20 minutes, then clear Play Services cache and login"
+                    else
+                        print_error "Failed to install Google Apps"
+                    fi
+                fi
+                ;;
+
+            "Magisk (Root)")
+                echo ""
+                print_header "🔧 Installing Magisk"
+                print_info "This will install Magisk for root access and module support"
+
+                if gum confirm "Install Magisk?"; then
+                    if sudo venv/bin/python3 main.py install magisk; then
+                        print_success "Magisk installed successfully!"
+                        print_info "Magisk will be active after next waydroid reboot"
+                        print_info "Zygisk and modules like LSPosed should work"
+                    else
+                        print_error "Failed to install Magisk"
+                    fi
+                fi
+                ;;
+
+            "ARM Translation (libhoudini)")
+                echo ""
+                print_header "🔄 Installing libhoudini"
+                print_info "Intel's ARM translation layer for x86/AMD systems"
+                print_info "Good compatibility with most ARM apps"
+
+                if gum confirm "Install libhoudini?"; then
+                    if sudo venv/bin/python3 main.py install libhoudini; then
+                        print_success "libhoudini installed successfully!"
+                        print_info "ARM apps should now work on your x86 system"
+                    else
+                        print_error "Failed to install libhoudini"
+                    fi
+                fi
+                ;;
+
+            "ARM Translation (libndk)")
+                echo ""
+                print_header "🔄 Installing libndk"
+                print_info "Alternative ARM translation layer from guybrush firmware"
+                print_info "May have better performance than libhoudini on AMD systems"
+
+                if gum confirm "Install libndk?"; then
+                    if sudo venv/bin/python3 main.py install libndk; then
+                        print_success "libndk installed successfully!"
+                        print_info "ARM apps should now work on your x86 system"
+                    else
+                        print_error "Failed to install libndk"
+                    fi
+                fi
+                ;;
+
+            "Widevine DRM")
+                echo ""
+                print_header "📺 Installing Widevine DRM"
+                print_info "Enables DRM content playback (Netflix, Disney+, etc.)"
+
+                if gum confirm "Install Widevine DRM?"; then
+                    if sudo venv/bin/python3 main.py install widevine; then
+                        print_success "Widevine DRM installed successfully!"
+                        print_info "DRM-protected content should now work in streaming apps"
+                    else
+                        print_error "Failed to install Widevine DRM"
+                    fi
+                fi
+                ;;
+
+            "microG")
+                echo ""
+                print_header "🔒 Installing microG"
+                print_info "Privacy-focused alternative to Google Play Services"
+                print_info "Provides core Google services without privacy concerns"
+
+                if gum confirm "Install microG?"; then
+                    if sudo venv/bin/python3 main.py install microg; then
+                        print_success "microG installed successfully!"
+                        print_info "Privacy-focused Google services alternative is ready"
+                    else
+                        print_error "Failed to install microG"
+                    fi
+                fi
+                ;;
+
+            "Smart Dock")
+                echo ""
+                print_header "📱 Installing Smart Dock"
+                print_info "Enhanced integration and docking features"
+
+                if gum confirm "Install Smart Dock?"; then
+                    if sudo venv/bin/python3 main.py install smartdock; then
+                        print_success "Smart Dock installed successfully!"
+                        print_info "Enhanced integration features are now available"
+                    else
+                        print_error "Failed to install Smart Dock"
+                    fi
+                fi
+                ;;
+
+            "Get Android ID")
+                echo ""
+                print_header "🔍 Android Device ID"
+                print_info "Getting Android ID for device registration..."
+                echo ""
+
+                sudo venv/bin/python3 main.py certified
+
+                echo ""
+                print_info "Instructions:"
+                echo "  1. Copy the Android ID shown above"
+                echo "  2. Visit: https://google.com/android/uncertified/?pli=1"
+                echo "  3. Paste the ID and register your device"
+                echo "  4. Wait 10-20 minutes for registration to complete"
+                echo "  5. Clear Google Play Services cache and try logging in"
+                ;;
+
+            "Exit")
+                break
+                ;;
+        esac
+
+        echo ""
+        if ! gum confirm "Install another feature?"; then
+            break
+        fi
+    done
+
+    echo ""
+    print_success "Advanced features setup complete! 🎉"
+    echo ""
+    print_info "Important notes:"
+    echo "  • Restart waydroid session to activate new features:"
+    echo "    waydroid session stop && waydroid session start"
+    echo "  • Some features require waydroid restart to take effect"
+    echo "  • For Google Apps: register your Android ID for full functionality"
+    echo ""
+    print_info "For more information:"
+    echo "  • waydroid_script: https://github.com/ublue-os/waydroid_script"
+    echo "  • Waydroid docs: https://docs.waydro.id/"
+
+    if gum confirm "Restart waydroid session now?"; then
+        print_info "Stopping waydroid session..."
+        waydroid session stop 2>/dev/null || true
+        sleep 2
+        print_info "Starting waydroid session..."
+        waydroid session start &
+        print_success "Waydroid session restarted!"
+    fi
+}
+
+# Run main function
+main "$@"

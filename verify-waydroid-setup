@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Colors and formatting
+reset=$'\e[0m'
+bold=$'\e[1m'
+primary=$'\x1b[32m'
+header=$'\x1b[33m'
+accent=$'\x1b[36m'
+dim=$'\x1b[2m'
+error=$'\x1b[31m'
+warning=$'\x1b[33m'
+
+# Function to print colored messages
+print_header() {
+    echo -e "${header}${bold}$1${reset}"
+}
+
+print_success() {
+    echo -e "${primary}✅ $1${reset}"
+}
+
+print_error() {
+    echo -e "${error}❌ $1${reset}"
+}
+
+print_warning() {
+    echo -e "${warning}⚠️  $1${reset}"
+}
+
+print_info() {
+    echo -e "${accent}ℹ️  $1${reset}"
+}
+
+main() {
+    print_header "🔍 Waydroid Setup Verification"
+    echo ""
+
+    local errors=0
+    local warnings=0
+
+    # Check if waydroid package is installed
+    if command -v waydroid &>/dev/null; then
+        print_success "Waydroid package is installed"
+    else
+        print_error "Waydroid package is not installed"
+        ((errors++))
+    fi
+
+    # Check if setup scripts exist
+    if [ -f "/usr/bin/setup-waydroid" ]; then
+        print_success "setup-waydroid script exists"
+        if [ -x "/usr/bin/setup-waydroid" ]; then
+            print_success "setup-waydroid script is executable"
+        else
+            print_error "setup-waydroid script is not executable"
+            ((errors++))
+        fi
+    else
+        print_error "setup-waydroid script is missing"
+        ((errors++))
+    fi
+
+    if [ -f "/usr/bin/waydroid-setup" ]; then
+        print_success "waydroid-setup wrapper script exists"
+    else
+        print_error "waydroid-setup wrapper script is missing"
+        ((errors++))
+    fi
+
+    # Check sysctl configuration
+    if [ -f "/usr/lib/sysctl.d/waydroid.conf" ]; then
+        print_success "Waydroid sysctl configuration exists"
+
+        # Check key sysctl values
+        if grep -q "net.ipv4.ip_forward = 1" /usr/lib/sysctl.d/waydroid.conf; then
+            print_success "IP forwarding configured"
+        else
+            print_warning "IP forwarding configuration missing"
+            ((warnings++))
+        fi
+
+        if grep -q "kernel.unprivileged_userns_clone = 1" /usr/lib/sysctl.d/waydroid.conf; then
+            print_success "User namespaces configured"
+        else
+            print_warning "User namespaces configuration missing"
+            ((warnings++))
+        fi
+    else
+        print_error "Waydroid sysctl configuration is missing"
+        ((errors++))
+    fi
+
+    # Check kernel modules configuration
+    if [ -f "/usr/lib/modules-load.d/waydroid.conf" ]; then
+        print_success "Waydroid kernel modules configuration exists"
+
+        # Check for key modules
+        if grep -q "ashmem_linux" /usr/lib/modules-load.d/waydroid.conf; then
+            print_success "ASHMEM module configured"
+        else
+            print_warning "ASHMEM module configuration missing"
+            ((warnings++))
+        fi
+
+        if grep -q "binder_linux" /usr/lib/modules-load.d/waydroid.conf; then
+            print_success "Binder module configured"
+        else
+            print_warning "Binder module configuration missing"
+            ((warnings++))
+        fi
+    else
+        print_error "Waydroid kernel modules configuration is missing"
+        ((errors++))
+    fi
+
+    # Check systemd user service
+    if [ -f "/usr/lib/systemd/user/waydroid-session.service" ]; then
+        print_success "Waydroid user service exists"
+    else
+        print_error "Waydroid user service is missing"
+        ((errors++))
+    fi
+
+    # Check just integration
+    if [ -f "/usr/share/mangosteenos/just/00-start.just" ]; then
+        if grep -q "setup-waydroid" /usr/share/mangosteenos/just/00-start.just; then
+            print_success "Just integration configured"
+        else
+            print_error "Just integration missing"
+            ((errors++))
+        fi
+    else
+        print_warning "Just file not found (might not be MangosteenOS)"
+        ((warnings++))
+    fi
+
+    # Check if gum is available (recommended for interactive scripts)
+    if command -v gum &>/dev/null; then
+        print_success "Gum is available (interactive features enabled)"
+    else
+        print_warning "Gum is not available, you shouldn't see this, please open an issue on Github"
+        ((warnings++))
+    fi
+
+    # Check waydroid-container service status
+    echo ""
+    print_header "🔧 Service Configuration"
+
+    # Check if waydroid-container is disabled by default (desired behavior)
+    if systemctl is-enabled waydroid-container &>/dev/null; then
+        print_warning "waydroid-container service is enabled (auto-start)"
+        print_info "In MangosteenOS, this service should be disabled by default"
+        ((warnings++))
+    else
+        print_success "waydroid-container service is disabled by default (correct)"
+    fi
+
+    # Check current runtime environment
+    echo ""
+    print_header "🖥️  Runtime Environment"
+
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        print_success "Running on Wayland (recommended)"
+    elif [ -n "${DISPLAY:-}" ]; then
+        print_warning "MangosteenOS is designed to run on Wayland, but you are running on X11, this shouldn't happen."
+        ((warnings++))
+    else
+        print_warning "No display environment detected"
+        ((warnings++))
+    fi
+
+    # Check available kernel modules
+    echo ""
+    print_header "🔧 Kernel Module Status"
+
+    local required_modules=("binder_linux" "ashmem_linux" "veth" "bridge")
+    for module in "${required_modules[@]}"; do
+        if lsmod | grep -q "^$module"; then
+            print_success "$module module is loaded"
+        elif modinfo "$module" &>/dev/null; then
+            print_info "$module module is available (not loaded)"
+        else
+            print_warning "$module module not found (may need to install waydroid-extra or reboot)"
+            ((warnings++))
+        fi
+    done
+
+    # Check sysctl values if running as root or with permissions
+    echo ""
+    print_header "⚙️  System Configuration"
+
+    if [ -r "/proc/sys/net/ipv4/ip_forward" ]; then
+        local ip_forward
+        ip_forward=$(cat /proc/sys/net/ipv4/ip_forward)
+        if [ "$ip_forward" = "1" ]; then
+            print_success "IP forwarding is enabled"
+        else
+            print_warning "IP forwarding is disabled (will be enabled on next reboot)"
+            ((warnings++))
+        fi
+    fi
+
+    if [ -r "/proc/sys/kernel/unprivileged_userns_clone" ]; then
+        local userns
+        userns=$(cat /proc/sys/kernel/unprivileged_userns_clone)
+        if [ "$userns" = "1" ]; then
+            print_success "Unprivileged user namespaces are enabled"
+        else
+            print_warning "Unprivileged user namespaces are disabled"
+            ((warnings++))
+        fi
+    fi
+
+    # Final summary
+    echo ""
+    print_header "📊 Verification Summary"
+
+    if [ $errors -eq 0 ] && [ $warnings -eq 0 ]; then
+        print_success "All checks passed! Waydroid setup is complete and ready to use."
+        echo ""
+        print_info "Next steps:"
+        echo "  1. Run 'mjust setup-waydroid' to initialize"
+        echo "  2. Or run 'setup-waydroid' directly"
+        echo "  3. Check status with 'mjust waydroid-status'"
+        echo ""
+        print_info "Note: waydroid-container service is disabled by default"
+        print_info "You'll be asked during setup if you want to enable auto-start"
+    elif [ $errors -eq 0 ]; then
+        print_success "Setup is functional with $warnings warning(s)"
+        print_info "Waydroid should work, but you may want to address the warnings above"
+    else
+        print_error "Found $errors error(s) and $warnings warning(s)"
+        print_info "Please fix the errors before using Waydroid"
+        return 1
+    fi
+
+    echo ""
+    print_info "For more information, see: /usr/share/doc/waydroid-setup.md"
+    print_info "Or visit: https://docs.waydro.id/"
+}
+
+# Run main function
+main "$@"
